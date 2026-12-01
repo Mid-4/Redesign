@@ -12,7 +12,7 @@ app.setPath('userData', path.join(app.getPath('appData'), 'comfort-redesign'));
 // mỗi tài khoản 1 profile Chrome + 1 bản runner riêng; hết lượt -> tự chuyển tài khoản kế tiếp (withAccount).
 const A = require('./accounts.cjs');
 const MUSE_MAX_FILES = 4; // Muse nhận tối đa 4 ảnh / tin nhắn
-const claude = require('./claude-agent.cjs'); // agent Claude: bước Phân tích & research của job Scale
+const { extractAnalysis } = require('./json-extract.cjs'); // đọc kết quả phân tích (JSON) từ câu trả lời của AI web
 const P = require('./prompts.cjs');
 
 let win = null;
@@ -160,7 +160,7 @@ function chatgptLimit(acc, msg = '') {
 }
 /** Lỗi do TÀI KHOẢN (hết lượt / mất đăng nhập) -> chuyển tài khoản; lỗi khác -> null (báo lỗi như cũ). */
 function accountProblem(engine, acc, e) {
-  const msg = e?.message || String(e || '');
+  const msg = `${e?.message || String(e || '')} ${e?.tail || ''}`;
   if ((engine === 'gemini' && e?.code === 'GEMINI_LIMIT') || (engine === 'muse' && e?.code === 'MUSE_LIMIT')) return { limit: true, until: '' };
   if (engine === 'chatgpt') { const l = chatgptLimit(acc, msg); if (l) return { limit: true, until: l.until }; }
   if (/chưa đăng nhập|phiên đã hết hạn/i.test(msg)) return { login: true };
@@ -317,18 +317,14 @@ async function runAll(job, collect = false) {
   const expect = job.options.length;
   const msgArgs = { product: job.product, model: job.model, color: job.color, note: job.note, ratio: normRatio(job.ratio) };
   try {
-    // Bước đầu mọi job: Claude phân tích design (làm 1 lần — Thử lại không phân tích lại).
+    // Bước đầu mọi job: AI ĐANG CHỌN (ChatGPT / Gemini / Muse) phân tích design (làm 1 lần — Thử lại không phân tích lại).
     //  - Scale: + research thị trường -> 5 hướng scale -> DỪNG chờ nhân viên chọn hướng (job:pick).
-    //  - Redesign: 5 hướng redesign (giữ art + chữ) -> chạy tiếp luôn sang ChatGPT vẽ 5 mockup.
+    //  - Redesign: 5 hướng redesign (giữ art + chữ) -> chạy tiếp luôn sang cùng AI đó vẽ 5 mockup.
     if (!collect && !job.designs?.length) {
       const scale = job.mode === 'scale';
       setStep(job, 'analyze');
-      const a = await claude.analyze({
-        key: job.id, designFile: job.designFile, refFiles: job.refFiles || [], refsText: (names) => P.refsPrompt(names, job.imgNote),
-        prompt: scale ? P.scaleAnalysisPrompt(msgArgs) : P.redesignAnalysisPrompt(msgArgs),
-        tools: scale ? 'Read,WebSearch,WebFetch' : 'Read',
-        workDir: path.join(runnerPaths().downloadDir, `claude-${path.basename(job.dir)}`),
-      }, jlog(job));
+      const a = await analyzeDesign(job, msgArgs, refImgs);
+      job.analysisEngine = job.engine;
       if (job.cancelled) throw new Error('Đã huỷ.');
       job.designs = a.designs;
       saveReport(job, a.report);
@@ -373,8 +369,7 @@ async function runAll(job, collect = false) {
   } catch (e) {
     if (job.cancelled) { job.stage = 'cancelled'; job.error = 'Đã huỷ.'; jlog(job)('Đã huỷ job.'); }
     else { job.stage = 'error'; job.error = e.message || String(e); jlog(job)('❌ ' + job.error); }
-    if (e.code === 'CLAUDE_AUTH') { setSettings({ claudeOk: false }); setupChanged(); }
-    else if (e.code === 'NO_ACCOUNT') setupChanged();
+    if (e.code === 'NO_ACCOUNT') setupChanged();
     else if (collect && /chưa đăng nhập|hết hạn/i.test(job.error || '') && job.chatAccount) { A.patch('chatgpt', job.chatAccount, { ok: false }); setupChanged(); }
     job.options.forEach((o) => { if (o.status === 'run') { o.status = 'error'; o.error = job.cancelled ? 'Đã huỷ.' : 'Không có kết quả.'; } });
   } finally {
@@ -382,6 +377,35 @@ async function runAll(job, collect = false) {
     saveJobFile(job);
     pump();
   }
+}
+
+/**
+ * Bước PHÂN TÍCH bằng AI đang chọn (ChatGPT Work / Gemini / Muse) — trả { report, designs[5] }.
+ * Prompt = P.webAnalysisPrompt (ảnh đính kèm + trả 1 khối ```json); câu trả lời đọc bằng extractAnalysis.
+ * Tài khoản hết lượt / mất đăng nhập -> withAccount chuyển tài khoản; sai định dạng -> hỏi lại 1 lần (hội thoại mới).
+ */
+async function analyzeDesign(job, msgArgs, refImgs) {
+  const eng = normEngine(job.engine), name = ENGINE_NAME[eng], scale = job.mode === 'scale';
+  const refs = eng === 'muse' ? refImgs.slice(0, MUSE_MAX_FILES - 1) : refImgs; // Muse: tối đa 4 ảnh / tin nhắn
+  const prompt = P.webAnalysisPrompt({ ...msgArgs, kind: scale ? 'scale' : 'redesign', refCount: refs.length, imgNote: job.imgNote });
+  return withAccount(eng, jlog(job), async (acc) => {
+    const m = A.runner(eng, acc.id), p = A.paths(eng, acc);
+    let tail = '';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (job.cancelled) throw new Error('Đã huỷ.');
+      jlog(job)(`${name} · ${A.label(acc)}: phân tích design${scale ? ' + research thị trường' : ''} (lần ${attempt})…`);
+      const t0 = Date.now();
+      const r = eng === 'chatgpt'
+        ? await m.askText({ ...p, key: job.id, isDone: (t, b) => !!extractAnalysis(t, b), images: [job.design, ...refs, { fileName: 'analysis-instructions.md', text: prompt }],
+          message: 'Follow the instructions in the attached file analysis-instructions.md exactly. The first attached image is the design. Reply with the JSON code block only — do not generate any image.' }, jlog(job))
+        : await m.ask({ ...p, prompt, images: [job.design, ...refs] }, jlog(job));
+      const a = extractAnalysis(r.reply, r.blocks || []);
+      if (a) { jlog(job)(`${name} phân tích xong (${Math.round((Date.now() - t0) / 1000)}s).`); return a; }
+      tail = String(r.reply || '').replace(/\s+/g, ' ').slice(-400);
+      jlog(job)(`⚠️ ${name} trả kết quả phân tích chưa đúng dạng (lần ${attempt}). Cuối trả lời: ${tail}`);
+    }
+    throw Object.assign(new Error(`${name} chưa trả kết quả phân tích đúng dạng — bấm Thử lại.`), { tail });
+  }, () => job.cancelled);
 }
 
 /**
@@ -407,7 +431,7 @@ async function runImages(job, refImgs, msgArgs, only = null, regenNote = '', eng
       const r = await withAccount(eng, jlog(job), async (acc) => {
         jlog(job)(`${name} · ${A.label(acc)}: tạo mẫu ${i + 1}/${job.options.length}…`);
         const args = { ...A.paths(eng, acc), prompt, images: [job.design, ...refs] };
-        const out = await A.runner(eng, acc.id).generate(eng === 'muse' ? { ...args, ratio: msgArgs.ratio } : { ...args, model: getSettings().geminiModel || '' }, jlog(job));
+        const out = await A.runner(eng, acc.id).generate(eng === 'muse' ? { ...args, ratio: msgArgs.ratio } : args, jlog(job));
         used.add(acc.id);
         return { ...out, acc: acc.id };
       }, () => job.cancelled);
@@ -533,8 +557,6 @@ function setupStatus() {
     skillName: st.skillName,
     engine: normEngine(st.engine), geminiOk: A.list('gemini').some((a) => a.ok), geminiEmail: A.get('gemini', A.activeId('gemini'))?.email || '', museOk: A.list('muse').some((a) => a.ok),
     usable: Object.fromEntries(A.ENGINES.map((e) => [e, A.list(e).filter(A.usable).length])), // tài khoản còn lượt
-    claudeOk: !!st.claudeOk, claudeInstalled: !!claude.findClaude(), claudeEmail: st.claudeEmail || '',
-    claudeLoginUrl, // đang chờ nhân viên dán mã đăng nhập Claude
     outDir: st.outDir,
     // đã tự chọn / xác nhận thư mục lưu (máy cũ đã đổi thư mục khác mặc định cũng tính là đã chọn)
     outDirOk: !!st.outDirChosen || st.outDir !== defaults().outDir,
@@ -572,7 +594,6 @@ async function ensureSkill(acc) {
 
 // Kiểm tra ngầm đăng nhập + skill (màn Cài đặt ban đầu). Có skill đúng tên -> xong; chưa có -> tải skill lên.
 ipcMain.handle('setup:check', async () => {
-  await claudeCheck().catch(() => {}); // Claude: chỉ đọc trạng thái trên máy (~1–2s)
   const acc = setupAcc();
   let r;
   try { r = await A.runner('chatgpt', acc.id).checkSetup({ ...A.paths('chatgpt', acc), skill: getSettings().skillName }, log); }
@@ -592,29 +613,6 @@ function refreshSkillIfChanged() {
   log('Skill đi kèm app đã đổi — tự cập nhật vào các tài khoản ChatGPT…');
   todo.reduce((p, a) => p.then(() => autoInstallSkill(a, { quiet: true }).catch(() => {})), Promise.resolve());
 }
-// Claude (bước phân tích của job Scale): cài bằng bộ cài chính thức + đăng nhập tài khoản Claude trên trình duyệt.
-async function claudeCheck() {
-  const s = await claude.status();
-  setSettings({ claudeOk: s.loggedIn, claudeEmail: s.email || '' });
-  setupChanged();
-  return setupStatus();
-}
-ipcMain.handle('setup:claudeCheck', () => claudeCheck());
-ipcMain.handle('setup:claudeCode', (_e, code) => claude.submitCode(code));
-ipcMain.handle('setup:claudeOpenLogin', () => claudeLoginUrl && shell.openExternal(claudeLoginUrl));
-ipcMain.handle('setup:claudeCancelLogin', () => claude.cancelLogin());
-ipcMain.handle('setup:claudeInstall', async () => {
-  try { await claude.install(log); } catch (e) { log('Cài Claude lỗi: ' + (e.message || e)); throw new Error('Chưa cài được công cụ phân tích — kiểm tra mạng rồi bấm thử lại.'); }
-  return claudeCheck();
-});
-let claudeLoginUrl = null;
-ipcMain.handle('setup:claudeLogin', async () => {
-  const s = await claude.login(log, ({ url }) => { claudeLoginUrl = url; setupChanged(); });
-  claudeLoginUrl = null;
-  await claudeCheck();
-  if (!s.loggedIn) throw new Error('Chưa kết nối tài khoản phân tích — bấm Đăng nhập và hoàn tất trên trình duyệt.');
-  return setupStatus();
-});
 // ------------------------------- Tài khoản & mức dùng (⚙ Cài đặt) ----------------
 /** Thống kê trong app: job + ảnh đã tạo hôm nay / 7 ngày (kể cả job đã ẩn khỏi danh sách). */
 function usageStats() {
@@ -663,22 +661,18 @@ function accountView() {
   }
   const ch = accounts.chatgpt.find((a) => a.active) || accounts.chatgpt[0] || {};
   return {
-    claude: getSettings().account?.claude || {},
+    checkedAt: getSettings().accountCheckedAt || '',
     // bảng điều khiển + avatar: tài khoản ChatGPT đang dùng
     chatgpt: { email: ch.email || '', ...(ch.info || {}), usage: ch.usage || null },
     accounts, stats: usageStats(),
   };
 }
 ipcMain.handle('account:get', () => accountView());
-// Làm mới: kiểm tra ngầm mọi tài khoản đã đăng nhập (mỗi model lần lượt, các model song song) + trạng thái Claude.
+// Làm mới: kiểm tra ngầm mọi tài khoản đã đăng nhập (mỗi model lần lượt, các model song song).
 ipcMain.handle('account:refresh', async () => {
   const cut = (pr, ms) => Promise.race([pr, new Promise((r) => setTimeout(() => r(null), ms))]).catch(() => null);
-  const [c] = await Promise.all([
-    claude.status().catch(() => ({})),
-    ...A.ENGINES.map(async (e) => { for (const a of A.list(e)) if (a.ok) await cut(checkAcc(e, a.id), 120000); }),
-  ]);
-  const prev = getSettings().account || {};
-  setSettings({ account: { ...prev, claude: { ...c, usage: prev.claude?.usage || null, usageAt: prev.claude?.usageAt || '', checkedAt: new Date().toISOString() } }, claudeOk: !!c.loggedIn, claudeEmail: c.email || '' });
+  await Promise.all(A.ENGINES.map(async (e) => { for (const a of A.list(e)) if (a.ok) await cut(checkAcc(e, a.id), 120000); }));
+  setSettings({ accountCheckedAt: new Date().toISOString() });
   setupChanged();
   return accountView();
 });
@@ -831,7 +825,6 @@ ipcMain.handle('job:cancel', async (_e, id) => {
     saveJobFile(job); update();
   } else if (job.running) {
     job.cancelled = true;
-    claude.cancel(job.id);
     for (const { m } of A.runners('chatgpt')) await m.cancel(job.id).catch(() => {});
   }
 });

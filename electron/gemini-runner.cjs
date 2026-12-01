@@ -19,7 +19,11 @@ const os = require('node:os');
 
 // ----------------------------- CONFIG (chỉnh ở đây) -------------------------
 const GEMINI_URL = process.env.GEMINI_WEB_URL || 'https://gemini.google.com/app';
-const RUN_HEADLESS = false; // Google chặn headless -> dùng cửa sổ off-screen (có icon taskbar nhưng chạy được)
+// Chạy ngầm = Chrome HEADLESS (không cửa sổ, không icon taskbar), UA thường. Google từng chặn headless -> nếu ở
+// chế độ ẩn thấy "chưa đăng nhập" thì tự thử lại bằng cửa sổ ngoài màn hình + gỡ icon taskbar (headlessBad).
+const RUN_HEADLESS = true;
+const { normalUA } = require('./chrome-ua.cjs');
+let headlessNow = false, headlessBad = false, profileNow = '';
 const ALWAYS_VISIBLE = false; // true = luôn hiện cửa sổ (quan sát khi tạo ảnh); false = chạy ngầm (chỉ hiện khi login)
 
 const SEL = {
@@ -193,8 +197,8 @@ function prepareProfile(profileDir, hidden) {
 async function ensureContext(profileDir, log, visible) {
   if (context) return;
   const wantVisible = visible || ALWAYS_VISIBLE; // (debug) ép hiện cửa sổ
-  const headless = !wantVisible && RUN_HEADLESS;
-  log(wantVisible ? 'Mở Chrome (hiện cửa sổ)…' : 'Chạy Gemini NGẦM (ẩn cửa sổ)…');
+  const headless = !wantVisible && RUN_HEADLESS && !headlessBad;
+  log(wantVisible ? 'Mở Chrome (hiện cửa sổ)…' : `Chạy Gemini NGẦM (${headless ? 'Chrome ẩn hoàn toàn' : 'cửa sổ ngoài màn hình'})…`);
   fs.mkdirSync(profileDir, { recursive: true });
   prepareProfile(profileDir, !wantVisible);
   const args = wantVisible
@@ -205,7 +209,8 @@ async function ensureContext(profileDir, log, visible) {
     context = await chromium.launchPersistentContext(profileDir, {
       channel: 'chrome',
       headless,
-      viewport: null,
+      viewport: headless ? { width: 1366, height: 900 } : null,
+      ...(headless ? { userAgent: normalUA() } : {}),
       acceptDownloads: true,
       slowMo: SLOW_MO_MS,
       chromiumSandbox: true,
@@ -219,7 +224,25 @@ async function ensureContext(profileDir, log, visible) {
   }
   page = context.pages()[0] || (await context.newPage());
   context.on('close', () => { context = null; page = null; });
-  if (!wantVisible) await hidePage(page, log);
+  headlessNow = headless; profileNow = profileDir;
+  if (!wantVisible && !headless) await hidePage(page, log);
+}
+
+/**
+ * Chế độ ẩn (headless) thấy "chưa đăng nhập" -> có thể do Google chặn headless: mở lại bằng cửa sổ ngoài màn hình
+ * (gỡ icon taskbar) rồi kiểm tra lại. Đăng nhập được -> nhớ headlessBad cho cả phiên app. Trả true nếu đã đăng nhập.
+ */
+async function retryWindowed(log, waitMs = 20000) {
+  if (!headlessNow) return false;
+  log('Gemini ở chế độ ẩn chưa thấy đăng nhập — thử lại bằng cửa sổ ngoài màn hình…');
+  headlessBad = true;
+  const dir = profileNow;
+  await close();
+  await ensureContext(dir, log, false);
+  await page.goto(GEMINI_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  for (const end = Date.now() + waitMs; Date.now() < end;) { if (await isLoggedIn()) { log('Gemini không nhận chế độ ẩn — từ giờ dùng cửa sổ ngoài màn hình (đã gỡ icon taskbar).'); return true; } await page.waitForTimeout(1500); }
+  headlessBad = false; // không phải do headless: tài khoản thật sự chưa đăng nhập
+  return false;
 }
 
 /** Mở Gemini + đảm bảo đã đăng nhập. */
@@ -230,6 +253,7 @@ async function ensureGeminiReady(log, waitForLogin) {
     log(`⚠️ Không mở được Gemini: ${e.message || e}`);
   }
   if (await isLoggedIn()) { log('Gemini sẵn sàng (đã đăng nhập).'); return; }
+  if (!waitForLogin && (await retryWindowed(log))) return;
 
   if (!waitForLogin) {
     throw new Error('Gemini chưa đăng nhập hoặc phiên đã hết hạn — vào ⚙ Cài đặt → Tài khoản & mức dùng → Gemini → Đăng nhập.');
@@ -251,9 +275,8 @@ async function selectModel(modelText, log) {
     if (!sw) { log(`Không thấy nút đổi model — dùng model mặc định (cần "${modelText}").`); return; }
     await sw.click();
     await page.waitForTimeout(500);
-    const item = page.locator(
-      `[role="menuitemradio"]:has-text("${modelText}"), [role="menuitem"]:has-text("${modelText}"), [role="option"]:has-text("${modelText}"), button:has-text("${modelText}")`
-    ).first();
+    // chỉ tìm trong các mục của menu (nút đổi chế độ cũng chứa tên chế độ đang chọn -> bấm nhầm là đóng menu)
+    const item = page.locator(`[role="menuitemradio"]:has-text("${modelText}"), [role="menuitem"]:has-text("${modelText}"), [role="option"]:has-text("${modelText}")`).first();
     if (await item.isVisible().catch(() => false)) { await item.click(); log(`Đã chọn model: ${modelText}`); }
     else { log(`Không thấy model "${modelText}" trong menu — dùng mặc định.`); await page.keyboard.press('Escape').catch(() => {}); }
   } catch (e) { log(`Bỏ qua chọn model: ${e.message || e}`); }
@@ -693,6 +716,100 @@ async function accountEmail() {
   }).catch(() => '');
 }
 
+/**
+ * Việc chỉ cần CHỮ (bước phân tích): trò chuyện tạm thời, đính ảnh, gõ prompt (gộp 1 dòng — xuống dòng ở Gemini
+ * có thể bị hiểu là gửi), chờ câu trả lời xong (hết nút Dừng + chữ đứng yên) -> { reply, blocks }.
+ */
+async function askOnce({ prompt, images = [], downloadDir }, log) {
+  fs.mkdirSync(downloadDir, { recursive: true });
+  await ensureGeminiReady(log, false);
+  let inTemp = false;
+  try {
+    const temp = await firstVisible(page, SEL.tempChat, 4000);
+    if (temp) { await temp.click(); await page.waitForTimeout(1200); inTemp = true; }
+    else { const nc = await firstVisible(page, SEL.newChat, 3000); if (nc) await nc.click(); }
+  } catch {}
+  const imagePaths = writeTempImages(images);
+  const text = String(prompt).replace(/\s*\n\s*/g, ' ');
+  try {
+    if (imagePaths.length) await withRetry('Đính kèm ảnh', async () => { await attachImages(imagePaths, log); await page.waitForTimeout(2500); }, log);
+    await withRetry('Nhập prompt', async () => {
+      const box = await firstVisible(page, SEL.promptInput, 8000);
+      if (!box) throw new Error('Không thấy ô soạn câu lệnh.');
+      await box.click({ force: true, timeout: 5000 }).catch(() => {});
+      await page.keyboard.insertText(text);
+      await page.waitForTimeout(400);
+      if (((await box.textContent().catch(() => '')) || '').trim().length < 20) throw new Error('Prompt chưa vào được ô soạn.');
+    }, log);
+    const before = await page.locator('model-response').count().catch(() => 0);
+    await withRetry('Gửi', async () => {
+      const send = await firstVisible(page, SEL.sendBtn, 15000);
+      if (send) await send.click(); else await page.keyboard.press('Enter');
+    }, log);
+    log('Gemini đang phân tích…');
+    const t0 = Date.now();
+    let last = '', still = 0;
+    while (Date.now() - t0 < 20 * 60000) {
+      await page.waitForTimeout(3000);
+      const st = await page.evaluate((n) => {
+        const rs = document.querySelectorAll('model-response');
+        const r = rs.length > n ? rs[rs.length - 1] : null;
+        const busy = [...document.querySelectorAll('button')].some((b) => b.getBoundingClientRect().width && /stop|dừng/i.test(b.getAttribute('aria-label') || ''));
+        return { text: r ? (r.innerText || '') : '', blocks: r ? [...r.querySelectorAll('pre, code')].map((c) => c.textContent || '') : [], busy };
+      }, before).catch(() => ({ text: '', blocks: [], busy: true }));
+      if (st.text && !st.text.includes('{') && st.text.length < 600 && /(limit|quota|giới hạn|hết lượt|đạt mức|try again (later|tomorrow)|thử lại sau)/i.test(st.text)) {
+        throw Object.assign(new Error(`Gemini báo hết lượt: ${st.text.replace(/\s+/g, ' ').slice(0, 200)}`), { code: 'GEMINI_LIMIT' });
+      }
+      if (st.text && !st.busy && st.text === last) { if (++still >= 2) return { reply: st.text, blocks: st.blocks }; } else still = 0;
+      last = st.text;
+    }
+    throw new Error('Hết thời gian chờ Gemini phân tích.');
+  } finally {
+    for (const p of imagePaths) { try { fs.unlinkSync(p); } catch {} }
+    if (!inTemp) { try { await deleteCurrentChat(log); } catch {} }
+  }
+}
+function ask(payload, log = noop) {
+  cancelCloseTimer();
+  const run = queue.then(async () => {
+    cancelCloseTimer();
+    try { await ensureContext(payload.profileDir, log, false); return await askOnce(payload, log); }
+    finally { scheduleCloseTimer(log); }
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Đọc danh sách chế độ/model trong menu đổi chế độ của Gemini -> [{ value, label }].
+ * 12/2026: "Tự động", "Trợ giúp hằng ngày / 4 Hydrogen", "Phân tích sâu hơn / 4 Neon", "Lập trình… / 4 Carbon".
+ * value = tên model (dòng có số, vd "4 Neon") để selectModel tìm theo chữ; không có thì lấy dòng đầu.
+ */
+function listModels(payload, log = noop) {
+  cancelCloseTimer();
+  const run = queue.then(async () => {
+    cancelCloseTimer();
+    try {
+      await ensureContext(payload.profileDir, log, false);
+      await page.goto(GEMINI_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+      const sw = await firstVisible(page, SEL.modelSwitcher, 20000);
+      if (!sw) throw new Error('Không thấy nút đổi chế độ Gemini (chưa đăng nhập?)');
+      await sw.click();
+      await page.waitForTimeout(900);
+      const rows = await page.evaluate(() => [...document.querySelectorAll('[role="menuitemradio"],[role="menuitem"],[role="option"]')]
+        .filter((e) => e.getBoundingClientRect().width)
+        .map((e) => (e.innerText || '').split('\n').map((x) => x.trim()).filter((x) => x && !/^(Mới|New)$/i.test(x))));
+      await page.keyboard.press('Escape').catch(() => {});
+      return rows.filter((l) => l.length).map((l) => {
+        const code = l.slice(1).find((x) => /\d/.test(x) && x.length <= 20);
+        return code ? { value: code, label: `${l[0]} · ${code}` } : { value: l[0], label: l.join(' — ') };
+      });
+    } finally { scheduleCloseTimer(log); }
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
 /** Kiểm tra ngầm: đã đăng nhập Gemini chưa + email. Chạy trong hàng đợi chung. */
 function checkLogin(payload, log = noop) {
   cancelCloseTimer();
@@ -703,6 +820,7 @@ function checkLogin(payload, log = noop) {
       await page.goto(GEMINI_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
       let ok = false;
       for (const end = Date.now() + 20000; Date.now() < end && !ok;) { ok = await isLoggedIn(); if (!ok) await page.waitForTimeout(1500); }
+      if (!ok) ok = await retryWindowed(log); // chế độ ẩn bị chặn -> thử cửa sổ ngoài màn hình
       if (!ok) return { loggedIn: false, email: '', expires: '' };
       const email = await accountEmail(), expires = await sessionExpires();
       return { loggedIn: true, email, expires, usage: await readUsage(log) };
@@ -733,4 +851,4 @@ async function close() {
   context = null; page = null;
 }
 
-module.exports = { generate, prepare, checkLogin, close };
+module.exports = { generate, ask, prepare, checkLogin, listModels, close };

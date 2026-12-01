@@ -16,7 +16,10 @@ const os = require('node:os');
 
 // ----------------------------- CONFIG (chỉnh ở đây) -------------------------
 const CHATGPT_URL = process.env.CHATGPT_URL || 'https://chatgpt.com/';
-const RUN_HEADLESS = false;   // ChatGPT/Cloudflare chặn headless -> dùng cửa sổ off-screen
+// Chạy ngầm = Chrome HEADLESS (không cửa sổ, không icon taskbar). Test 01/12/2026: ChatGPT không còn chặn headless
+// (UA thường, không Cloudflare, vẫn đăng nhập, vào Work được). Đăng nhập vẫn mở cửa sổ thật.
+const RUN_HEADLESS = true;
+const { normalUA } = require('./chrome-ua.cjs');
 const ALWAYS_VISIBLE = false; // true = luôn hiện cửa sổ (debug); false = chạy ngầm (chỉ hiện khi login)
 
 const SEL = {
@@ -190,7 +193,8 @@ async function placeWindow(bounds, log, target = mainPage) {
   } catch (e) { log('⚠️ Không đặt được vị trí cửa sổ Chrome: ' + (e.message || e)); }
 }
 
-let hidden = false;    // cửa sổ hiện tại đang chạy ngầm?
+let hidden = false;    // cửa sổ hiện tại đang chạy ngầm (ngoài màn hình)?
+let headlessNow = false; // Chrome đang chạy headless (không có cửa sổ)
 let watch = false;     // người dùng bật "Xem Chrome" -> cửa sổ hiện trên màn hình
 let loginOpen = false; // đang mở cửa sổ đăng nhập
 
@@ -212,7 +216,8 @@ async function ensureContext(profileDir, log, visible) {
     context = await chromium.launchPersistentContext(profileDir, {
       channel: 'chrome',
       headless,
-      viewport: null,
+      viewport: headless ? { width: 1366, height: 900 } : null,
+      ...(headless ? { userAgent: normalUA() } : {}),
       acceptDownloads: true,
       slowMo: SLOW_MO_MS,
       chromiumSandbox: true,
@@ -234,6 +239,7 @@ async function ensureContext(profileDir, log, visible) {
   const first = mainPage;
   first.on('close', () => { busyPages.delete(first); if (mainPage === first) mainPage = context?.pages().find((x) => !x.isClosed()) || null; });
   hidden = !wantVisible && !headless;
+  headlessNow = headless;
   if (!headless) await placeWindow(hidden ? OFFSCREEN : ONSCREEN, log);
   if (hidden) await hidePage(mainPage, log);
 }
@@ -536,9 +542,63 @@ async function downloadGenerated(before, downloadDir, log) {
  * collectOnly: không gửi gì, chỉ chờ + tải ảnh có sẵn trong hội thoại `url`.
  * onUrl(url): gọi ngay khi biết link hội thoại (để lỡ app lỗi vẫn lấy lại được kết quả).
  */
-async function workTaskOnce({ url, skill, message, images, expect = 1, downloadDir, collectOnly, onUrl, onStep = noop, onImages }, log) {
+// Mục đầu menu model ("GPT-6.2 Sol / Medium") là nút mở menu con MỨC SUY NGHĨ — dòng 2 là mức -> không phải model.
+const EFFORT_RE = /^(None|Minimal|Light|Medium|High|Extra High|Max|Ultra|Persistent)$/i;
+/**
+ * Chọn model ChatGPT (nút "Select ChatGPT model" trong ô soạn Work, 12/2026: Default, GPT-6.2 Astra, GPT-6.2 Sol…).
+ * name = dòng đầu của mục trong menu; '' = giữ model đang chọn. Không thấy -> dùng model đang chọn (không lỗi).
+ */
+async function selectChatModel(name, log) {
+  if (!name) return;
+  try {
+    const btn = pg().locator('button[aria-label="Select ChatGPT model"]').first();
+    if (!(await btn.isVisible({ timeout: 5000 }).catch(() => false))) { log('Không thấy nút chọn model ChatGPT — dùng model đang chọn.'); return; }
+    await btn.click();
+    await pg().waitForTimeout(900);
+    const ok = await pg().evaluate(({ name, re }) => {
+      const effort = new RegExp(re, 'i');
+      const el = [...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option]')]
+        .filter((e) => e.getBoundingClientRect().width && !e.hasAttribute('aria-haspopup'))
+        .find((e) => { const l = (e.innerText || '').split('\n').map((x) => x.trim()).filter(Boolean); return l[0] === name && !effort.test(l[1] || ''); });
+      if (el) el.click();
+      return !!el;
+    }, { name, re: EFFORT_RE.source });
+    if (!ok) await pg().keyboard.press('Escape').catch(() => {});
+    await pg().waitForTimeout(500);
+    log(ok ? `Đã chọn model ChatGPT: ${name}` : `Không thấy model "${name}" trong ChatGPT — dùng model đang chọn.`);
+  } catch (e) { log(`Bỏ qua chọn model ChatGPT: ${e.message || e}`); }
+}
+
+/** Mở Work, chọn model `name`, trả chữ trên nút model sau khi chọn (để kiểm tra). */
+function pickModel(payload, name, log = noop) {
+  return inTab(payload, log, async () => {
+    await ensureChatReady(log, false, CHATGPT_URL);
+    await selectWorkMode(log);
+    await selectChatModel(name, log);
+    return (await pg().locator('button[aria-label="Select ChatGPT model"]').first().innerText().catch(() => '')).split('\n').slice(0, 2).join(' ');
+  });
+}
+
+/** Đọc danh sách model trong menu chọn model của ChatGPT Work -> [{ value, label }]. */
+function listModels(payload, log = noop) {
+  return inTab(payload, log, async () => {
+    await ensureChatReady(log, false, CHATGPT_URL);
+    await selectWorkMode(log);
+    const btn = pg().locator('button[aria-label="Select ChatGPT model"]').first();
+    await btn.click({ timeout: 10000 });
+    await pg().waitForTimeout(1200);
+    const items = await pg().evaluate(() => [...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option]')]
+      .filter((e) => e.getBoundingClientRect().width && !e.hasAttribute('aria-haspopup'))
+      .map((e) => (e.innerText || '').split('\n').map((x) => x.trim()).filter(Boolean))
+      .filter((l) => l.length && /^(Default|GPT|o\d)/i.test(l[0])));
+    await pg().keyboard.press('Escape').catch(() => {});
+    return items.filter((l) => !EFFORT_RE.test(l[1] || '')).map((l) => ({ value: l[0], label: l[0] === 'Default' ? 'Default · bộ model đề xuất' : l.join(' · ') }));
+  });
+}
+
+async function workTaskOnce({ url, skill, message, images, expect = 1, downloadDir, collectOnly, onUrl, onStep = noop, onImages, model = '' }, log) {
   if (url) await ensureChatReady(log, false, url);
-  else { await ensureChatReady(log, false, CHATGPT_URL); await selectWorkMode(log); }
+  else { await ensureChatReady(log, false, CHATGPT_URL); await selectWorkMode(log); await selectChatModel(model, log); }
   await pg().waitForTimeout(2500);
 
   if (collectOnly) {
@@ -587,6 +647,52 @@ async function workTaskOnce({ url, skill, message, images, expect = 1, downloadD
   } finally {
     for (const p of imagePaths) { try { fs.unlinkSync(p); } catch {} }
   }
+}
+
+/**
+ * Việc chỉ cần CHỮ (bước phân tích): hội thoại Work mới, đính ảnh + file hướng dẫn, chờ Work làm xong
+ * (hết "Working for…", trang đứng yên ~12s) -> { url, reply, blocks }.
+ * payload: { message, images:[{base64,mimeType}|{fileName,text}], key, profileDir, downloadDir, timeoutMs? }
+ */
+function askText(payload, log = noop) {
+  return inTab(payload, log, async () => {
+    await ensureChatReady(log, false, CHATGPT_URL);
+    await selectWorkMode(log);
+    await pg().waitForTimeout(2000);
+    const paths = writeTempImages(payload.images || []);
+    try {
+      await withSendLock(log, async () => {
+        if (paths.length) await withRetry('Đính kèm', async () => { await attachImages(paths, log); await pg().waitForTimeout(2500); }, log);
+        await typeText(payload.message, log);
+        await clickSend(log);
+        for (let i = 0; i < 15 && !/\/c\//.test(pg().url()); i++) await pg().waitForTimeout(1000);
+      });
+      log('ChatGPT Work đang phân tích…');
+      // Xong khi: có kết quả hợp lệ (payload.isDone) đứng yên 2 nhịp; hoặc không có kết quả nhưng Work đã "Worked for…"
+      // và trang đứng yên ~30s; hoặc trang đứng yên hẳn 3 phút. (Work lúc lướt web chỉ hiện "Searching N websites",
+      // KHÔNG có "Working for" -> không dựa riêng vào isBusy được — lỗi thật 01/12: dừng sớm ở giây 65.)
+      const t0 = Date.now(), limit = payload.timeoutMs || 40 * 60000, done = payload.isDone;
+      let last = -1, still = 0, ok = 0;
+      while (Date.now() - t0 < limit) {
+        await pg().waitForTimeout(4000);
+        const busy = await isBusy();
+        const txt = await pageText();
+        if (done && done(txt, await codeBlocks())) { if (++ok >= 2) break; continue; }
+        ok = 0;
+        if (!busy && Date.now() - t0 > 20000 && txt.length === last) still++; else still = 0;
+        last = txt.length;
+        if (!done && still >= 3) break;
+        if (done && ((/\bWorked for\b/i.test(txt) && still >= 8) || still >= 45)) break;
+      }
+      if (Date.now() - t0 >= limit) throw new Error('Hết thời gian chờ ChatGPT phân tích.');
+      return { url: pg().url(), reply: await pageText(), blocks: await codeBlocks() };
+    } catch (e) {
+      await debugShot(payload.downloadDir, e, log);
+      throw e;
+    } finally {
+      for (const p of paths) { try { fs.unlinkSync(p); } catch {} }
+    }
+  });
 }
 
 /** Đăng nhập: luôn mở cửa sổ (để đăng nhập / ĐỔI TÀI KHOẢN), tự đóng sau khi xác nhận. */
@@ -652,7 +758,7 @@ function openWindow(log) {
       .catch(() => cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true }));
     const p = await created;
     await cdp.detach().catch(() => {});
-    await placeWindow(b, log, p);
+    if (!headlessNow) await placeWindow(b, log, p);
     if (hidden) await hidePage(p, log);
     return p;
   });
@@ -869,4 +975,4 @@ async function close() {
   context = null; mainPage = null;
 }
 
-module.exports = { accountInfo, usageSnapshot, workTask, prepare, setWatch, cancel, checkSetup, installSkill, close };
+module.exports = { askText, listModels, pickModel, accountInfo, usageSnapshot, workTask, prepare, setWatch, cancel, checkSetup, installSkill, close };

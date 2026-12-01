@@ -341,6 +341,57 @@ async function generateOnce({ prompt, images = [], downloadDir, ratio = '1:1' },
   }
 }
 
+/**
+ * Việc chỉ cần CHỮ (bước phân tích): side chat mới, đính ảnh, gửi prompt + mốc riêng ở cuối; trả lời = chữ nằm SAU mốc.
+ * Xong khi Muse hết "đang làm" và chữ đứng yên ~9s -> { reply, blocks: [] }.
+ */
+async function askOnce({ prompt, images = [], downloadDir }, log) {
+  const page = await openMuse();
+  const files = writeTempImages(images, downloadDir);
+  try {
+    if (!(await isLoggedIn(page))) throw new Error('Muse chưa đăng nhập — mở ⚙ Cài đặt → Tài khoản & mức dùng → Muse → Đăng nhập.');
+    await page.waitForSelector('[data-testid="hatch-side-chats-panel-loading"]', { state: 'detached', timeout: 20000 }).catch(() => {});
+    await openNewSideChat(page);
+    await page.waitForURL(/\/thread\//, { timeout: 15000 }).catch(() => {});
+    await page.locator(SEL.input).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(2000);
+    const marker = `Request ${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}.`;
+    await post(page, `${prompt}\n\n${marker}`, files, log);
+    log('Muse đang phân tích…');
+    const t0 = Date.now();
+    let last = '', still = 0, lastReload = Date.now(), lastStatus = '';
+    while (Date.now() - t0 < 20 * 60000) {
+      await sleep(3000);
+      if (page.isClosed()) throw new Error('Tab Muse đã đóng');
+      const status = await statusOf(page);
+      if (status && status !== lastStatus) { log(`Muse: ${status}`); lastStatus = status; }
+      const busy = WORKING.test(status) || (await hasStopButton(page));
+      const text = await page.evaluate((m) => { const t = document.body.innerText; const i = t.lastIndexOf(m); return i >= 0 ? t.slice(i + m.length) : ''; }, marker).catch(() => '');
+      const reply = text.split(/\nMuse\nConnected|\nMessage\n/)[0].trim();
+      if (reply && !reply.includes('{') && reply.length < 500 && !busy) {
+        if (POLICY.test(reply)) throw err('REFUSED', `Muse từ chối: ${reply.slice(0, 200)}`);
+        if (BUSY.test(reply)) throw err('BUSY', `Muse đang quá tải, thử lại sau: ${reply.slice(0, 160)}`);
+        if (QUOTA.test(reply)) throw err('MUSE_LIMIT', `Muse báo hết lượt: ${reply.slice(0, 160)}`);
+      }
+      if (reply && !busy && Date.now() - t0 > 15000 && reply === last) { if (++still >= 3) return { reply, blocks: [] }; } else still = 0;
+      last = reply;
+      // Trả lời Muse đẩy lên ngầm -> lâu chưa thấy gì thì tải lại trang.
+      if (!reply && Date.now() - t0 > 60000 && Date.now() - lastReload > 45000) {
+        if (page.__threadUrl) await page.goto(page.__threadUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+        await page.locator(SEL.input).waitFor({ timeout: 30000 }).catch(() => {});
+        lastReload = Date.now();
+      }
+    }
+    throw new Error('Hết thời gian chờ Muse phân tích.');
+  } finally {
+    files.forEach((f) => { try { fs.unlinkSync(f); } catch {} });
+    await page.close().catch(() => {});
+  }
+}
+function ask(payload, log = noop) {
+  return enqueue(async () => { await ensureContext(payload.profileDir, log, false); return askOnce(payload, log); });
+}
+
 /** Tạo 1 ảnh NGẦM (headless). payload: { profileDir, downloadDir, prompt, images:[{base64,mimeType}], ratio }. */
 function generate(payload, log = noop) {
   return enqueue(async () => {
@@ -382,4 +433,4 @@ function checkLogin(payload, log = noop) {
   });
 }
 
-module.exports = { generate, prepare, checkLogin, close, MAX_FILES };
+module.exports = { generate, ask, prepare, checkLogin, close, MAX_FILES };

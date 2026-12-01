@@ -76,7 +76,7 @@ const MODEL_EN = { woman: 'an adult woman', man: 'an adult man', couple: 'an adu
 
 /**
  * Prompt cho agent Claude (bước Phân tích của job Scale): xem design, research thị trường trên web,
- * chọn 5 hướng scale, viết brief cho bước tạo mockup. Trả JSON theo schema trong claude-agent.cjs.
+ * chọn 5 hướng scale, viết brief cho bước tạo mockup. (Bản Claude cũ; giờ dùng qua webAnalysisPrompt cho AI web.)
  */
 function scaleAnalysisPrompt({ product, model, color, note }) {
   const p = findProduct(product);
@@ -177,6 +177,30 @@ function refsPrompt(names, imgNote) {
     : `\n${note.trim()}`;
 }
 
+/**
+ * Prompt phân tích cho AI WEB (ChatGPT / Gemini / Muse — AI nào được chọn thì làm cả phân tích lẫn tạo ảnh).
+ * Dùng lại 2 prompt phân tích ở trên, chỉ đổi: "mở file bằng Read" -> ảnh đính kèm; WebSearch -> tìm trên web;
+ * "JSON theo schema" -> 1 khối ```json (app tự đọc, xem json-extract.cjs).
+ */
+function webAnalysisPrompt({ kind = 'redesign', refCount = 0, imgNote = '', ...args }) {
+  let s = kind === 'scale' ? scaleAnalysisPrompt(args) : redesignAnalysisPrompt(args);
+  s = s.replace(/The design to (analyze|redesign) is the image file "\{\{DESIGN\}\}" in the current directory — open it with the Read tool first( and study it closely)?\./,
+    (_m, v) => `The design to ${v} is the FIRST attached image${v === 'redesign' ? ' — study it closely' : ''}.`);
+  const note = imgNote ? ` Staff note about the attached images: ${String(imgNote).replace(/\s+/g, ' ').trim().replace(/[.!]?$/, '.')}` : '';
+  s = s.replace('{{REFS}}', refCount
+    ? `\n${refCount === 1 ? 'Attached image 2 is an extra reference image' : `Attached images 2-${refCount + 1} are extra reference images`} from the staff (not the design).${note} Take them into account in the analysis and in every brief.`
+    : (note ? `\n${note.trim()}` : ''));
+  s = s.replace('with WebSearch / WebFetch', 'with web search and browsing');
+  s = s.replace('Return JSON only (it is validated against a schema):', 'OUTPUT FORMAT — reply with ONE JSON object inside a single ```json code block and nothing else (no text before or after it). Keys:');
+  return `${s}
+
+The JSON must be valid: double quotes only, line breaks inside strings written as \\n, exactly 5 items in "designs". Skeleton:
+\`\`\`json
+{"report_md": "## ...", "designs": [{"name": "", "ip_risk": "low", "ip_reason": "", "shirt_color": "", "summary_vi": "", "brief": ""}]}
+\`\`\`
+Do NOT create or generate any image in this step — reply with the JSON text only.`;
+}
+
 function briefMessage({ product, model, color, note, designs, kind = 'scale' }) {
   const p = findProduct(product);
   const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -248,4 +272,4 @@ function parseLines(text) {
   return out;
 }
 
-module.exports = { geminiPrompt, productHint, setCustomProducts, catalogGroups, CUSTOM_GROUP, refsPrompt, NUM_OPTIONS, SCALE_OPTIONS, scaleAnalysisPrompt, redesignAnalysisPrompt, briefMessage, briefFile, BRIEF_FILE, COLORS, PRODUCTS, MODELS, DEFAULT_PRODUCT, findProduct, skillMessage, regenMessage, parseLines };
+module.exports = { webAnalysisPrompt, geminiPrompt, productHint, setCustomProducts, catalogGroups, CUSTOM_GROUP, refsPrompt, NUM_OPTIONS, SCALE_OPTIONS, scaleAnalysisPrompt, redesignAnalysisPrompt, briefMessage, briefFile, BRIEF_FILE, COLORS, PRODUCTS, MODELS, DEFAULT_PRODUCT, findProduct, skillMessage, regenMessage, parseLines };

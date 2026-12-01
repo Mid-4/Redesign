@@ -184,8 +184,7 @@ async function startJob(mode) {
     render();
   } catch (e) { $('err').textContent = e.message || String(e); }
 }
-// Cả 2 luồng đều bắt đầu bằng bước Claude phân tích -> cần đăng nhập Claude.
-// ------------------------------- Tạo ảnh bằng ChatGPT / Gemini / Muse -------------------------------
+// ------------------------------- AI làm job: ChatGPT / Gemini / Muse (phân tích + tạo ảnh) -------------------------------
 const ENGINE_NAME = { chatgpt: 'ChatGPT', gemini: 'Gemini', muse: 'Muse' };
 const engine = () => (ENGINE_NAME[SETUP.st?.engine] ? SETUP.st.engine : 'chatgpt');
 // Engine đang chọn chưa đăng nhập -> câu báo lỗi (null = dùng được).
@@ -207,17 +206,13 @@ async function setEngine(e) {
 }
 $('engineSeg').onclick = (e) => { const b = e.target.closest('[data-engine]'); if (b) setEngine(b.dataset.engine); };
 
-async function startWithClaude(mode) {
+// AI đang chọn làm trọn job (phân tích + tạo ảnh) -> chỉ cần AI đó đã đăng nhập / còn lượt.
+function startChecked(mode) {
   if (engineLoginErr()) { $('err').textContent = engineLoginErr(); return; }
-  if (SETUP.st && !SETUP.st.claudeOk) {
-    await openSetup();
-    SETUP.err = 'Cần kết nối tài khoản phân tích (bước 3) — làm xong rồi bấm lại.'; renderSetup();
-    return;
-  }
   startJob(mode);
 }
-$('btnStart').onclick = () => startWithClaude('redesign');
-$('btnScale').onclick = () => startWithClaude('scale');
+$('btnStart').onclick = () => startChecked('redesign');
+$('btnScale').onclick = () => startChecked('scale');
 $('btnCollect').onclick = () => job && window.api.collect(job.id);
 $('btnOpenDir').onclick = () => job && window.api.openDir(job.id);
 
@@ -253,7 +248,7 @@ function renderAnalysis(j) {
   const modelLabel = { woman: 'Nữ', man: 'Nam', couple: 'Cặp đôi', auto: 'AI chọn' }[j.model] || '';
   const p = products.find((x) => x.name === j.product);
   $('anBody').innerHTML = `
-    <p class="an-row"><b>Loại job:</b>${j.mode === 'scale' ? 'Phân tích &amp; Scale' : 'Redesign 5 hướng'} · <b>Tạo ảnh bằng:</b>${ENGINE_NAME[j.engine] || 'ChatGPT'}</p>
+    <p class="an-row"><b>Loại job:</b>${j.mode === 'scale' ? 'Phân tích &amp; Scale' : 'Redesign 5 hướng'} · <b>Tạo ảnh bằng:</b>${ENGINE_NAME[j.engine] || 'ChatGPT'}${j.analysisEngine ? ` · <b>Phân tích bằng:</b>${ENGINE_NAME[j.analysisEngine]}` : ''}</p>
     <p class="an-row"><b>Sản phẩm:</b>${esc(j.product || '')}${modelLabel ? ` · <b>Người mẫu:</b>${esc(modelLabel)}` : ''} · <b>Tỉ lệ:</b>${esc(j.ratio || '1:1')}</p>
     ${p?.cc ? `<p class="an-row"><b>Màu áo:</b>${esc(j.color || 'AI tự chọn theo từng hướng')}</p>` : ''}
     ${j.note ? `<p class="an-row"><b>Ghi chú:</b>${esc(j.note)}</p>` : ''}
@@ -373,7 +368,7 @@ $('grid').addEventListener('change', (e) => {
 // ------------------------------- Hàng đợi job (giống Design Template) -------
 const STEPS = ['Gửi', 'Đang làm', 'Tải ảnh'];
 const STEP_IDX = { open: 0, send: 0, work: 1, download: 2 };
-// Job Scale: Phân tích (Claude research) → Tạo ảnh → Tải ảnh.
+// Job Scale: Phân tích (AI đang chọn research) → Tạo ảnh → Tải ảnh.
 const SCALE_STEPS = ['Phân tích', 'Tạo ảnh', 'Tải ảnh'];
 const SCALE_IDX = { analyze: 0, open: 1, send: 1, work: 1, download: 2 };
 const legacy = (j) => j.mode !== 'scale' && !j.designs?.length && j.stage === 'done'; // job Redesign làm trước khi có bước Claude
@@ -535,7 +530,7 @@ function tile(label, value, sub, bar, tip = '') {
 function renderTiles() {
   const run = jobs.filter((j) => j.running).length, wait = jobs.filter((j) => j.stage === 'queued').length;
   const pick = jobs.filter((j) => j.stage === 'review').length;
-  const st = dash?.stats || {}, g = dash?.chatgpt?.usage, c = dash?.claude?.usage;
+  const st = dash?.stats || {}, g = dash?.chatgpt?.usage;
   const left = (w) => (w ? Math.max(0, 100 - w.used) : null);
   const usageTile = (name, u) => (u?.five_hour
     ? tile(`${name} · 5 giờ`, `${left(u.five_hour)}%<small>còn</small>`, `Tuần còn ${left(u.week || u.seven_day) ?? '—'}%`, u.five_hour.used, `5 giờ reset ${fmtTime(u.five_hour.resetsAt)}`)
@@ -647,7 +642,7 @@ $('btnSettings').onclick = async () => {
   const a = await window.api.account.get().catch(() => null);
   renderAccount(a);
   // Chưa có thông tin hoặc đã cũ hơn 30 phút -> tự làm mới.
-  const at = Date.parse(a?.claude?.checkedAt || '') || 0;
+  const at = Date.parse(a?.checkedAt || '') || 0;
   if (Date.now() - at > 30 * 60 * 1000) refreshAccount();
 };
 
@@ -765,7 +760,7 @@ $('btnTheme').onclick = () => {
 // ------------------------------- Cài đặt ban đầu (giống Design Template) -----
 // 4 bước cho máy nhân viên: Chrome · đăng nhập ChatGPT · cài skill · thư mục lưu. Tự mở khi chưa đủ.
 let SETUP = { st: null, busy: '', err: '' };
-const setupReady = (st) => !!(st && st.chrome && st.loginOk && st.skillOk && st.claudeOk && st.outDirOk);
+const setupReady = (st) => !!(st && st.chrome && st.loginOk && st.skillOk && st.outDirOk);
 
 async function setupAct(label, fn) {
   SETUP.busy = label; SETUP.err = ''; renderSetup();
@@ -787,7 +782,7 @@ function renderSetup() {
   const dis = (cond) => (busy || cond ? 'disabled' : '');
   const step = (n, title, ok, body) => `<div class="setup-step ${ok ? 'done' : ''}"><div class="setup-n">${ok ? '✓' : n}</div><div class="setup-b"><b>${title}</b>${body}</div></div>`;
   d.innerHTML = `<div class="dlg">
-    <div class="dlg-head col"><h3>Cài đặt ban đầu</h3><div class="hint">Làm 1 lần trên mỗi máy · 4 bước</div></div>
+    <div class="dlg-head col"><h3>Cài đặt ban đầu</h3><div class="hint">Làm 1 lần trên mỗi máy · 3 bước</div></div>
     <div class="dlg-body">
       ${step(1, 'Google Chrome', !!st.chrome, st.chrome
         ? `<span class="chip ok">Đã có Chrome</span><div class="p">${esc(st.chrome)}</div>`
@@ -799,18 +794,7 @@ function renderSetup() {
           : `<span class="chip warn">Đã đăng nhập · chưa chuẩn bị xong tài khoản</span><div class="btns"><button class="btn sm pri" data-s="skill" ${dis()}>Thử lại</button><button class="btn sm" data-s="login" ${dis()}>Đăng nhập tài khoản khác</button></div>`)
         : `<p class="hint">Bấm nút dưới: app mở cửa sổ Chrome riêng, đăng nhập tài khoản ChatGPT (work) của bạn. Đăng nhập xong cửa sổ tự đóng.</p>
            <div class="btns"><button class="btn sm pri" data-s="login" ${dis(!st.chrome)}>Đăng nhập ChatGPT</button></div>`)}
-      ${step(3, 'Kết nối tài khoản phân tích', st.claudeOk, st.claudeLoginUrl
-        ? `<p class="hint">Trình duyệt đã mở trang đăng nhập. Đăng nhập tài khoản được cấp → bấm <b>Authorize</b> → trang hiện 1 <b>mã</b>: bấm Copy rồi dán vào ô dưới.</p>
-           <div class="coderow"><input id="claudeCode" placeholder="Dán mã đăng nhập vào đây" autocomplete="off"><button class="btn sm pri" data-s="claudeCode">Xác nhận</button></div>
-           <div class="btns"><button class="btn sm" data-s="claudeOpen">Mở lại trang đăng nhập</button><button class="btn sm" data-s="claudeCancel">Huỷ</button></div>`
-        : st.claudeOk
-        ? `<span class="chip ok">Đã kết nối</span><div class="btns"><button class="btn sm" data-s="claudeLogin" ${dis()}>Đăng nhập tài khoản khác</button></div>`
-        : st.claudeInstalled
-          ? `<p class="hint">Dùng cho nút <b>Phân tích &amp; Scale</b>. Bấm nút dưới: trình duyệt mở trang đăng nhập, đăng nhập tài khoản được cấp rồi bấm <b>Authorize</b>, xong quay lại app.</p>
-             <div class="btns"><button class="btn sm pri" data-s="claudeLogin" ${dis()}>Đăng nhập</button><button class="btn sm" data-s="claudeCheck" ${dis()}>Kiểm tra lại</button></div>`
-          : `<p class="hint">Dùng cho nút <b>Phân tích &amp; Scale</b>. Máy chưa có công cụ phân tích — bấm nút dưới, app tự tải và cài (~1–3 phút, không cần quyền admin), rồi đăng nhập.</p>
-             <div class="btns"><button class="btn sm pri" data-s="claudeInstall" ${dis()}>Cài công cụ phân tích</button><button class="btn sm" data-s="claudeCheck" ${dis()}>Kiểm tra lại</button></div>`)}
-      ${step(4, 'Chọn thư mục lưu kết quả', st.outDirOk, `<p class="hint">Mỗi job là 1 thư mục trong đây (design gốc + 5 mockup).</p>
+      ${step(3, 'Chọn thư mục lưu kết quả', st.outDirOk, `<p class="hint">Mỗi job là 1 thư mục trong đây (design gốc + 5 mockup).</p>
         <div class="p">${esc(st.outDir)}</div>
         <div class="btns"><button class="btn sm" data-s="pick" ${dis()}>Chọn thư mục khác…</button>${st.outDirOk ? '' : `<button class="btn sm pri" data-s="usedir" ${dis()}>Dùng thư mục này</button>`}</div>`)}
       ${SETUP.busy ? `<p class="hint">⏳ ${esc(SETUP.busy)}</p>` : ''}
@@ -836,22 +820,6 @@ $('dlgSetup').onclick = (e) => {
   });
   else if (a === 'skill') setupAct('Đang chuẩn bị tài khoản (~30–60 giây)…', () => S.installSkill());
   else if (a === 'check') setupAct('Đang kiểm tra tài khoản (~15–60 giây)…', () => S.check());
-  else if (a === 'claudeInstall') setupAct('Đang tải và cài công cụ phân tích (~1–3 phút)…', async () => {
-    const r = await S.claudeInstall();
-    if (r.claudeOk) return r;
-    SETUP.busy = 'Đã cài — đang chờ bạn đăng nhập trên trình duyệt…'; renderSetup();
-    return S.claudeLogin();
-  });
-  else if (a === 'claudeLogin') setupAct('Đang chờ bạn đăng nhập trên trình duyệt…', () => S.claudeLogin());
-  else if (a === 'claudeCode') {
-    const v = $('claudeCode')?.value.trim();
-    if (!v) { $('claudeCode')?.focus(); return; }
-    SETUP.busy = 'Đang xác nhận mã đăng nhập…'; renderSetup();
-    S.claudeCode(v);
-  }
-  else if (a === 'claudeOpen') S.claudeOpenLogin();
-  else if (a === 'claudeCancel') S.claudeCancelLogin();
-  else if (a === 'claudeCheck') setupAct('Đang kiểm tra…', () => S.claudeCheck());
   else if (a === 'pick') setupAct('', async () => { const d = await window.api.pickDir(); return d ? S.confirmOutDir(d) : S.status(); });
   else if (a === 'usedir') setupAct('', () => S.confirmOutDir());
   else if (a === 'later' || a === 'done') $('dlgSetup').close();
@@ -896,6 +864,6 @@ window.api.update.onStatus(renderUpdate);
   applySetup(); renderEngine();
   if (!setupReady(SETUP.st)) {
     await openSetup();
-    if (SETUP.st.chrome && (!SETUP.st.loginOk || !SETUP.st.skillOk || !SETUP.st.claudeOk)) setupAct('Đang kiểm tra tài khoản (~15–60 giây)…', () => window.api.setup.check());
+    if (SETUP.st.chrome && (!SETUP.st.loginOk || !SETUP.st.skillOk)) setupAct('Đang kiểm tra tài khoản (~15–60 giây)…', () => window.api.setup.check());
   }
 })();
