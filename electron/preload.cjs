@@ -12,7 +12,15 @@ contextBridge.exposeInMainWorld('api', {
   setSettings: (s) => ipcRenderer.invoke('settings:set', s),
   pickDir: () => ipcRenderer.invoke('settings:pickDir'),
   login: () => ipcRenderer.invoke('chatgpt:login'),
-  gemini: { login: () => ipcRenderer.invoke('gemini:login'), check: () => ipcRenderer.invoke('gemini:check') },
+  // Nhiều tài khoản cho mỗi model (chatgpt | gemini | muse)
+  acc: {
+    add: (engine) => ipcRenderer.invoke('acc:add', engine),
+    login: (engine, id) => ipcRenderer.invoke('acc:login', engine, id),
+    check: (engine, id) => ipcRenderer.invoke('acc:check', engine, id),
+    use: (engine, id) => ipcRenderer.invoke('acc:use', engine, id),
+    clear: (engine, id) => ipcRenderer.invoke('acc:clearLimit', engine, id),
+    remove: (engine, id) => ipcRenderer.invoke('acc:remove', engine, id),
+  },
   setEngine: (e) => ipcRenderer.invoke('engine:set', e),
   watch: (on) => ipcRenderer.invoke('chatgpt:watch', on),
   start: (payload) => ipcRenderer.invoke('job:start', payload),

@@ -185,8 +185,17 @@ async function startJob(mode) {
   } catch (e) { $('err').textContent = e.message || String(e); }
 }
 // Cả 2 luồng đều bắt đầu bằng bước Claude phân tích -> cần đăng nhập Claude.
-// ------------------------------- Tạo ảnh bằng ChatGPT hay Gemini -------------------------------
-const engine = () => (SETUP.st?.engine === 'gemini' ? 'gemini' : 'chatgpt');
+// ------------------------------- Tạo ảnh bằng ChatGPT / Gemini / Muse -------------------------------
+const ENGINE_NAME = { chatgpt: 'ChatGPT', gemini: 'Gemini', muse: 'Muse' };
+const engine = () => (ENGINE_NAME[SETUP.st?.engine] ? SETUP.st.engine : 'chatgpt');
+// Engine đang chọn chưa đăng nhập -> câu báo lỗi (null = dùng được).
+const engineLoginErr = (e = engine()) => (e === 'gemini' && SETUP.st && !SETUP.st.geminiOk
+  ? 'Gemini chưa đăng nhập — mở ⚙ Cài đặt → Tài khoản & mức dùng → Gemini → Đăng nhập (hoặc chuyển sang ChatGPT).'
+  : e === 'muse' && SETUP.st && !SETUP.st.museOk
+    ? 'Muse chưa đăng nhập — mở ⚙ Cài đặt → Tài khoản & mức dùng → Muse → Đăng nhập (hoặc chuyển sang ChatGPT).'
+    : SETUP.st?.usable && SETUP.st.usable[e] === 0 && (e !== 'chatgpt' || SETUP.st.loginOk)
+      ? `Tất cả tài khoản ${ENGINE_NAME[e]} đang hết lượt — thêm tài khoản, bấm "Dùng lại ngay" trong ⚙ Tài khoản & mức dùng, hoặc đổi model.`
+      : null);
 function renderEngine() {
   for (const b of document.querySelectorAll('#engineSeg [data-engine]')) b.classList.toggle('on', b.dataset.engine === engine());
 }
@@ -194,17 +203,12 @@ async function setEngine(e) {
   const v = await window.api.setEngine(e);
   if (SETUP.st) SETUP.st.engine = v;
   renderEngine();
-  if (v === 'gemini' && !SETUP.st?.geminiOk) {
-    $('err').textContent = 'Gemini chưa đăng nhập — mở ⚙ Cài đặt → Tài khoản & mức dùng → Gemini → Đăng nhập.';
-  } else $('err').textContent = '';
+  $('err').textContent = engineLoginErr(v) || '';
 }
 $('engineSeg').onclick = (e) => { const b = e.target.closest('[data-engine]'); if (b) setEngine(b.dataset.engine); };
 
 async function startWithClaude(mode) {
-  if (engine() === 'gemini' && SETUP.st && !SETUP.st.geminiOk) {
-    $('err').textContent = 'Gemini chưa đăng nhập — mở ⚙ Cài đặt → Tài khoản & mức dùng → Gemini → Đăng nhập (hoặc chuyển sang ChatGPT).';
-    return;
-  }
+  if (engineLoginErr()) { $('err').textContent = engineLoginErr(); return; }
   if (SETUP.st && !SETUP.st.claudeOk) {
     await openSetup();
     SETUP.err = 'Cần kết nối tài khoản phân tích (bước 3) — làm xong rồi bấm lại.'; renderSetup();
@@ -249,7 +253,7 @@ function renderAnalysis(j) {
   const modelLabel = { woman: 'Nữ', man: 'Nam', couple: 'Cặp đôi', auto: 'AI chọn' }[j.model] || '';
   const p = products.find((x) => x.name === j.product);
   $('anBody').innerHTML = `
-    <p class="an-row"><b>Loại job:</b>${j.mode === 'scale' ? 'Phân tích &amp; Scale' : 'Redesign 5 hướng'} · <b>Tạo ảnh bằng:</b>${j.engine === 'gemini' ? 'Gemini' : 'ChatGPT'}</p>
+    <p class="an-row"><b>Loại job:</b>${j.mode === 'scale' ? 'Phân tích &amp; Scale' : 'Redesign 5 hướng'} · <b>Tạo ảnh bằng:</b>${ENGINE_NAME[j.engine] || 'ChatGPT'}</p>
     <p class="an-row"><b>Sản phẩm:</b>${esc(j.product || '')}${modelLabel ? ` · <b>Người mẫu:</b>${esc(modelLabel)}` : ''} · <b>Tỉ lệ:</b>${esc(j.ratio || '1:1')}</p>
     ${p?.cc ? `<p class="an-row"><b>Màu áo:</b>${esc(j.color || 'AI tự chọn theo từng hướng')}</p>` : ''}
     ${j.note ? `<p class="an-row"><b>Ghi chú:</b>${esc(j.note)}</p>` : ''}
@@ -439,7 +443,7 @@ function rowHtml(j) {
   else if (!busy) acts.push(`<button class="btn sm" data-act="remove" data-id="${j.id}" title="Ẩn khỏi danh sách (file vẫn giữ)">Xoá khỏi danh sách</button>`);
   return `<div class="qrow">
     <div class="prod" data-act="detail" data-id="${j.id}"><img src="${esc(j.designUrl)}" alt="">
-      <div style="min-width:0"><div class="s">${esc(j.code || '')}${j.mode === 'scale' ? ' <span class="tag scale">Scale</span>' : ''}${j.engine === 'gemini' ? ' <span class="tag gem">Gemini</span>' : ''}</div><div class="t" title="${esc(j.name)}">${esc(j.designCode || j.name)}</div><div class="s">${esc(sub)}</div></div></div>
+      <div style="min-width:0"><div class="s">${esc(j.code || '')}${j.mode === 'scale' ? ' <span class="tag scale">Scale</span>' : ''}${j.engine === 'gemini' ? ' <span class="tag gem">Gemini</span>' : j.engine === 'muse' ? ' <span class="tag muse">Muse</span>' : ''}</div><div class="t" title="${esc(j.name)}">${esc(j.designCode || j.name)}</div><div class="s">${esc(sub)}</div></div></div>
     <div><span class="${cls}">${esc(label)}</span>${progressHtml(j)}</div>
     <div class="acts">${acts.join('')}</div>
   </div>`;
@@ -668,39 +672,50 @@ function gmeter(label, w) {
   const cls = w.used >= 90 ? 'bad' : w.used >= 70 ? 'warn' : '';
   return `<div class="meter"><span>${label}</span><i><b class="${cls}" style="width:${Math.min(100, w.used)}%"></b></i><span>còn ${Math.max(0, 100 - w.used)}%${w.reset ? ` · reset ${esc(w.reset)}` : ''}</span></div>`;
 }
+// Mỗi model 1 thẻ, trong thẻ là danh sách tài khoản. Tài khoản hết lượt -> app tự chuyển sang tài khoản kế tiếp.
+function accRow(eng, x, list, by) {
+  const chip = !x.ok ? '<span class="chip bad">Chưa đăng nhập</span>'
+    : x.installing ? '<span class="chip run">Đang chuẩn bị…</span>'
+      : x.limited ? `<span class="chip warn">Hết lượt · dùng lại ${esc(fmtTime(x.limitedUntil))}</span>`
+        : x.active ? '<span class="chip ok">Đang dùng</span>' : '<span class="chip">Sẵn sàng</span>';
+  const dup = x.email && list.some((y) => y.id !== x.id && y.email === x.email);
+  const n = by[`${eng}:${x.id}`] || {};
+  const info = x.info || {};
+  const btn = (act, text, pri = false) => `<button class="btn sm${pri ? ' pri' : ''}" data-acc="${act}" data-eng="${eng}" data-id="${esc(x.id)}">${text}</button>`;
+  return `<div class="acc-row ${x.active ? 'cur' : ''}">
+    <div class="ah"><b title="${esc(x.email || x.label)}">${esc(x.email || x.label)}${x.email ? `<small>${esc(x.label)}</small>` : ''}</b>${chip}</div>
+    ${x.ok && eng === 'chatgpt' && info.plan ? `<div class="ar">${esc(planName(info.plan))}${info.structure === 'workspace' ? ' · workspace' : ''}${info.expires ? ` · phiên hết hạn ${esc(fmtTime(info.expires))}` : ''}</div>` : ''}
+    ${x.ok && eng === 'gemini' && (x.usage?.plan || x.expires) ? `<div class="ar">${x.usage?.plan ? esc(planName(x.usage.plan)) : ''}${x.expires ? ` · phiên hết hạn ${esc(fmtTime(x.expires))}` : ''}</div>` : ''}
+    ${x.ok && eng === 'chatgpt' && x.usage ? meter('5 giờ', x.usage.five_hour) + meter('Tuần', x.usage.week) : ''}
+    ${x.ok && eng === 'gemini' && x.usage ? gmeter('Hiện tại', x.usage.current) + gmeter('Tuần', x.usage.week) : ''}
+    ${x.limited && x.limitMsg ? `<div class="ar err">${esc(x.limitMsg.slice(0, 160))}</div>` : ''}
+    ${x.error ? `<div class="ar err">${esc(x.error)}</div>` : ''}
+    ${dup ? '<div class="ar err">⚠️ Trùng email với tài khoản khác — đăng nhập tài khoản khác để xoay vòng có tác dụng.</div>' : ''}
+    <div class="ar">Ảnh: ${n.today || 0} hôm nay · ${n.d7 || 0} / 7 ngày${x.checkedAt ? ` · kiểm tra ${esc(ago(x.checkedAt))}` : ''}</div>
+    <div class="row-btns">${btn('login', x.ok ? 'Đăng nhập lại' : 'Đăng nhập', !x.ok)}${x.ok ? btn('check', 'Kiểm tra') : ''}${x.ok && !x.active && !x.limited ? btn('use', 'Dùng trước') : ''}${x.limited ? btn('clear', 'Dùng lại ngay') : ''}${list.length > 1 ? btn('remove', 'Xoá') : ''}</div>
+  </div>`;
+}
 function renderAccount(a) {
-  const g = a?.chatgpt || {}, c = a?.claude || {}, st = a?.stats || {}, u = c.usage, gm = a?.gemini || {};
-  const st0 = SETUP.st || {}, eng = engine();
-  const useBtn = (id) => (eng === id ? '<span class="chip ok">Đang dùng</span>' : `<button class="btn sm pri" data-use="${id}">Dùng</button>`);
-  $('acctBox').innerHTML = `
-    <div class="acct-card ${eng === 'chatgpt' ? 'using' : ''}">
-      <div class="ah"><b>ChatGPT</b>${useBtn('chatgpt')}</div>
-      <div class="ah"><span></span>${g.email ? `<span class="chip ok">${esc(planName(g.plan))}${g.structure === 'workspace' ? ' · workspace' : ''}</span>` : '<span class="chip">Chưa có thông tin</span>'}</div>
-      ${g.email ? `<div class="ar"><b>${esc(g.email)}</b>${g.name ? ` · ${esc(g.name)}` : ''}</div>
-      <div class="ar">Phiên đăng nhập hết hạn: ${esc(fmtTime(g.expires))}${g.checkedAt ? ` · kiểm tra ${esc(ago(g.checkedAt))}` : ''}</div>` : ''}
-      ${g.error ? `<div class="ar err">${esc(g.error)}</div>` : ''}
-      ${g.usage ? meter('5 giờ', g.usage.five_hour) + meter('Tuần', g.usage.week)
-          + (g.usage.limitReached || !g.usage.allowed ? '<div class="ar err">Đã chạm giới hạn ChatGPT — job sẽ lỗi tới lúc reset.</div>' : '')
-          + `<div class="ar">Mức dùng cập nhật ${esc(ago(g.usage.at))}</div>`
-        : (g.email ? '<div class="ar">Chưa đọc được mức dùng — bấm Làm mới.</div>' : '')}
-    </div>
-    <div class="acct-card ${eng === 'gemini' ? 'using' : ''}">
-      <div class="ah"><b>Gemini</b>${useBtn('gemini')}</div>
-      ${st0.geminiOk && gm.usage?.plan ? `<div class="ah"><span></span><span class="chip ok">${esc(planName(gm.usage.plan))}</span></div>` : ''}
-      ${st0.geminiOk ? `<div class="ar"><b>${esc(st0.geminiEmail || 'Đã đăng nhập')}</b></div>` : '<div class="ar">Chưa đăng nhập tài khoản Google (gemini.google.com).</div>'}
-      ${st0.geminiOk ? `${gm.expires ? `<div class="ar">Phiên đăng nhập hết hạn: ${esc(fmtTime(gm.expires))}${gm.checkedAt ? ` · kiểm tra ${esc(ago(gm.checkedAt))}` : ''}</div>` : ''}
-      ${gm.usage ? gmeter('Hiện tại', gm.usage.current) + gmeter('Tuần', gm.usage.week) + `<div class="ar">Mức dùng cập nhật ${esc(ago(gm.usage.at))}</div>`
-        : '<div class="ar">Chưa đọc được hạn mức — bấm Làm mới.</div>'}
-      ${gm.limit ? `<div class="ar err">⚠️ Đã chạm giới hạn Gemini lúc ${esc(fmtTime(gm.limit.at))} — đổi sang ChatGPT hoặc chờ Gemini reset.</div>` : ''}` : ''}
-      <div class="row-btns"><button class="btn sm" data-gem="login">${st0.geminiOk ? 'Đăng nhập tài khoản khác' : 'Đăng nhập Gemini'}</button>${st0.geminiOk ? '<button class="btn sm" data-gem="check">Kiểm tra</button>' : ''}</div>
-      <div class="ar" id="gemMsg"></div>
-    </div>
+  const st = a?.stats || {}, accs = a?.accounts || {}, by = st.byAcc || {};
+  const eng = engine();
+  const useBtn = (id) => (eng === id ? '<span class="chip ok">Model đang dùng</span>' : `<button class="btn sm pri" data-use="${id}">Dùng model này</button>`);
+  const HINT = { chatgpt: 'ChatGPT Work (chatgpt.com)', gemini: 'Tài khoản Google (gemini.google.com)', muse: 'Tài khoản Muse (muse.ai)' };
+  $('acctBox').innerHTML = ['chatgpt', 'gemini', 'muse'].map((e) => {
+    const list = accs[e] || [];
+    const ready = list.filter((x) => x.ok && !x.limited).length;
+    return `<div class="acct-card ${eng === e ? 'using' : ''}">
+      <div class="ah"><b>${ENGINE_NAME[e]}</b>${useBtn(e)}</div>
+      <div class="ar">${HINT[e]} · ${list.length} tài khoản, ${ready} sẵn sàng${list.length > 1 ? ' · hết lượt tự chuyển tài khoản kế tiếp' : ''}</div>
+      ${list.map((x) => accRow(e, x, list, by)).join('')}
+      <div class="row-btns"><button class="btn sm" data-acc="add" data-eng="${e}">+ Thêm tài khoản ${ENGINE_NAME[e]}</button></div>
+      <div class="ar" id="accMsg-${e}"></div>
+    </div>`;
+  }).join('') + `
     <div class="acct-stats">
       <div><b>${st.imagesToday ?? 0}</b>ảnh hôm nay · ${st.images7 ?? 0} / 7 ngày</div>
       <div><b>${st.jobsToday ?? 0}</b>job hôm nay · ${st.jobs7 ?? 0} / 7 ngày</div>
       <div><b>${st.analysesToday ?? 0}</b>lượt phân tích hôm nay · ${st.analyses7 ?? 0} / 7 ngày</div>
-    </div>
-    <div class="row-btns"><button class="btn sm" id="btnAcctSwitch">Đổi tài khoản ChatGPT…</button></div>`;
+    </div>`;
   $('btnAcctRefresh').disabled = acctBusy;
   $('btnAcctRefresh').textContent = acctBusy ? '⏳ Đang kiểm tra…' : '⟳ Làm mới';
 }
@@ -715,18 +730,25 @@ async function refreshAccount() {
 }
 $('btnAcctRefresh').onclick = () => refreshAccount();
 $('acctBox').addEventListener('click', async (e) => {
-  if (e.target.closest('#btnAcctSwitch')) { $('dlgSettings').close(); openSetup(); }
   const u = e.target.closest('[data-use]');
-  if (u) { await setEngine(u.dataset.use); renderAccount(await window.api.account.get().catch(() => null)); }
-  const g = e.target.closest('[data-gem]');
-  if (g) {
-    g.disabled = true;
-    $('gemMsg').textContent = g.dataset.gem === 'login' ? '⏳ Cửa sổ Chrome đã mở — đăng nhập tài khoản Google, xong cửa sổ tự đóng…' : '⏳ Đang kiểm tra…';
-    const r = await (g.dataset.gem === 'login' ? window.api.gemini.login() : window.api.gemini.check()).catch(() => ({ ok: false }));
-    SETUP.st = await window.api.setup.status();
-    renderAccount(await window.api.account.get().catch(() => null));
-    $('gemMsg').textContent = r.ok ? '✅ Gemini đã đăng nhập.' : '❌ Chưa đăng nhập được Gemini.';
-  }
+  if (u) { await setEngine(u.dataset.use); renderAccount(await window.api.account.get().catch(() => null)); return; }
+  const b = e.target.closest('[data-acc]');
+  if (!b) return;
+  const { acc: act, eng, id } = b.dataset;
+  if (act === 'remove' && !confirm('Xoá tài khoản này khỏi app? Phiên đăng nhập của tài khoản trên máy này cũng bị xoá.')) return;
+  b.disabled = true;
+  const WAIT = { add: '⏳ Cửa sổ Chrome đã mở — đăng nhập tài khoản MỚI, xong cửa sổ tự đóng…', login: '⏳ Cửa sổ Chrome đã mở — đăng nhập, xong cửa sổ tự đóng…', check: '⏳ Đang kiểm tra (~10–40 giây)…' };
+  if (WAIT[act]) $(`accMsg-${eng}`).textContent = WAIT[act];
+  let text = '';
+  try {
+    const r = await window.api.acc[act](eng, id);
+    if (act === 'add' || act === 'login') text = r?.ok ? '✅ Đã đăng nhập.' : `❌ Chưa đăng nhập được${r?.error ? `: ${r.error}` : '.'}`;
+    else if (act === 'check') text = r?.ok ? '✅ Tài khoản dùng được.' : `❌ Tài khoản chưa đăng nhập${r?.error ? `: ${r.error}` : '.'}`;
+  } catch (err) { text = '❌ ' + String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+  SETUP.st = await window.api.setup.status();
+  renderEngine();
+  renderAccount(await window.api.account.get().catch(() => null));
+  if (text) $(`accMsg-${eng}`).textContent = text;
 });
 $('btnPickDir').onclick = async () => { const d = await window.api.pickDir(); if (d) $('setOut').value = d; };
 $('btnSetCancel').onclick = () => $('dlgSettings').close();

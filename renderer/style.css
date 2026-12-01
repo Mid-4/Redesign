@@ -59,6 +59,7 @@ textarea { resize: vertical; }
 .seg { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--muted-bg); }
 .seg button { border: 0; background: transparent; color: var(--sub); padding: 4px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
 .seg button.on { background: var(--pri-bg); color: var(--pri-text); }
+.tag.muse { background: rgba(168,85,247,.14); color: #b98cff; border-color: rgba(185,140,255,.5); font-weight: 600; font-size: 11px; padding: 0 6px; }
 .tag.gem { background: rgba(66,133,244,.14); color: #6ea8ff; border-color: rgba(110,168,255,.5); font-weight: 600; font-size: 11px; padding: 0 6px; }
 .acct-card.using { border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--ring); }
 .risk { font-size: 12px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); line-height: 1.35; }
@@ -140,6 +141,11 @@ textarea { resize: vertical; }
 .acct-card .ah b { font-size: 14px; }
 .acct-card .ar { font-size: 12.5px; color: var(--sub); }
 .acct-card .ar b { color: var(--text); font-weight: 600; }
+.acc-row { border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 4px; display: grid; gap: 4px; }
+.acc-row.cur { border-left: 3px solid var(--acc); padding-left: 8px; }
+.acc-row .ah b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-row small { color: var(--sub); font-weight: 400; margin-left: 6px; }
+.acct-card .row-btns { flex-wrap: wrap; }
 .meter { display: grid; grid-template-columns: 56px 1fr auto; gap: 8px; align-items: center; font-size: 12px; color: var(--sub); }
 .meter i { height: 6px; border-radius: 3px; background: var(--track, #e5e7eb); overflow: hidden; display: block; }
 .meter i b { display: block; height: 100%; background: var(--ok); }
