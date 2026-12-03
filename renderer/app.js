@@ -239,7 +239,7 @@ function stageText(j) {
   if (j.stage === 'queued') return 'Đang xếp hàng — sẽ chạy khi có job xong.';
   if (j.stage === 'error' || j.stage === 'cancelled') return 'Lỗi: ' + (j.error || '');
   const done = j.options.filter((o) => o.status === 'done').length;
-  if (j.running) return ((j.step === 'analyze' && j.mode !== 'scale' ? 'Đang phân tích design' : STEP_TEXT[j.step]) || 'Đang chạy') + '…';
+  if (j.running) return ((j.step === 'analyze' && j.mode !== 'scale' ? 'Đang research & phân tích design' : STEP_TEXT[j.step]) || 'Đang chạy') + '…';
   return `Hoàn tất ${done}/${j.options.length} mẫu.`;
 }
 
@@ -295,7 +295,7 @@ function renderReport(j) {
   // Job Redesign cũ (trước khi có bước Claude) không có phân tích -> ẩn khung.
   box.hidden = !(j.report || waiting || scale);
   if (box.hidden) return;
-  const title = scale ? '📊 Báo cáo research thị trường' : '🔍 Phân tích design';
+  const title = scale ? '📊 Báo cáo research thị trường' : '🔍 Research & phân tích design';
   const html = j.report
     ? `<h4>${title}</h4>${mdToHtml(j.report)}`
     : `<p class="hint">${waiting ? (scale ? '📊 Đang phân tích & research — báo cáo + 5 hướng scale sẽ hiện ở đây khi xong.' : '🔍 Đang phân tích design — kết quả + 5 hướng redesign sẽ hiện ở đây khi xong.') : '📊 Chưa có báo cáo.'}</p>`;
@@ -417,7 +417,7 @@ function progressHtml(j) {
   if (j.stage === 'review') text = 'Phân tích xong · chọn hướng để tạo ảnh';
   else if (j.stage === 'queued') text = 'Chờ tới lượt';
   else if (j.running) {
-    text = (j.step === 'analyze' && j.mode !== 'scale' ? 'Đang phân tích design' : STEP_TEXT[j.step]) || 'Đang chạy';
+    text = (j.step === 'analyze' && j.mode !== 'scale' ? 'Đang research & phân tích design' : STEP_TEXT[j.step]) || 'Đang chạy';
     if (j.step === 'work' && j.imgCount) text += ` · ${j.imgCount}/${j.options.length} ảnh`;
     start = j.stepAt || '';
   } else if (j.stage === 'error' || j.stage === 'cancelled') text = j.error || 'Lỗi';

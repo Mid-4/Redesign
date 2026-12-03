@@ -393,7 +393,7 @@ async function analyzeDesign(job, msgArgs, refImgs) {
     let tail = '';
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (job.cancelled) throw new Error('Đã huỷ.');
-      jlog(job)(`${name} · ${A.label(acc)}: phân tích design${scale ? ' + research thị trường' : ''} (lần ${attempt})…`);
+      jlog(job)(`${name} · ${A.label(acc)}: research thị trường + phân tích design (lần ${attempt})…`);
       const t0 = Date.now();
       const r = eng === 'chatgpt'
         ? await m.askText({ ...p, key: job.id, isDone: (t, b) => !!extractAnalysis(t, b), images: [job.design, ...refs, { fileName: 'analysis-instructions.md', text: prompt }],
